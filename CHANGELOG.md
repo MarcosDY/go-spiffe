@@ -1,5 +1,60 @@
 # Changelog
 
+## [2.11.0] - 2026-12-15
+
+### Added
+
+- Experimental `exp/brokerapi` package, which provides a client for the SPIFFE Broker API and X.509, JWT and bundle sources for a workload reference (#445, #473)
+- WPT verification in the experimental `exp/witwpt` package through `Verifier`, which validates the WIT-SVID and the WPT bound to it, with optional replay protection (#446)
+- `SubscribeToWITSVID` and `SubscribeToWITBundles` RPCs in the Broker API definitions in `exp/proto/spiffe/broker` (#457)
+- `Hint` field in `jwtsvid.Params`, which selects the JWT-SVID with a matching hint. The hint is matched on the client side by `workloadapi.Client.FetchJWTSVID`, `workloadapi.JWTSource` and `brokerapi.JWTSource`, and the fetch fails when no JWT-SVID has that hint. Both sources skip the picker set with `WithDefaultJWTSVIDPicker` when a hint is set (#461)
+- `mtls` package with the `Source` interface, a source of both X509-SVIDs and X.509 bundles (#471)
+
+### Changed
+
+- `spiffetls.Dial` and `spiffetls.DialWithMode` now honor the context while connecting and during the TLS handshake. Previously the context was only used to create the X.509 source, so a short-lived context now also bounds the connect and the handshake. Established connections are not affected when the context expires (#467)
+- `federation.FetchBundle` now returns an error for responses with a status other than `200 OK`, without reading the body. Previously those responses surfaced as a bundle parsing error. `federation.WatchBundle` reports the new error through `OnError` (#437)
+- `WaitUntilUpdated` on the `workloadapi` sources now returns an error once the source is closed, and `Close` unblocks the callers already waiting. Previously it blocked until the context was done, or returned nil when an update was pending at the time the source was closed (#464)
+- `FetchJWTSVID` on `workloadapi.JWTSource` now returns an error when the picker set with `WithDefaultJWTSVIDPicker` returns nil. Previously it returned a nil JWT-SVID with a nil error (#466)
+- An empty `spiffebundle.Bundle` now marshals as `{"keys":[]}` instead of `{"keys":null}`, which `spiffebundle.Parse` rejected (#452)
+- Implementations of `jwtsvid.Source` are now expected to honor the new `Hint` field of `jwtsvid.Params`, or fail when they cannot (#461)
+- Other dependency updates.
+
+### Fixed
+
+- Deadlock in the `GetX509BundleForTrustDomain`, `GetJWTBundleForTrustDomain` and `GetWITBundleForTrustDomain` methods of `spiffebundle.Bundle` when the bundle is modified concurrently (#458)
+- Data race in the `Equal` method of the `x509bundle`, `jwtbundle`, `spiffebundle` and `witbundle` bundles when a bundle is modified concurrently (#465)
+- `federation.FetchBundle` no longer leaves an idle connection open after each call (#469)
+
+
+## [2.10.0] - 2026-11-27
+
+### Added
+
+- Experimental `exp/witwpt` package, which mints Workload Proof Tokens (WPTs) bound to a WIT-SVID and a request target (#415)
+- Support for ML-DSA keys in X509-SVIDs, JWT-SVIDs, WIT-SVIDs and bundles. ML-DSA support requires building with Go 1.27 or later. With earlier Go versions, ML-DSA keys in bundles are ignored (#440)
+- `federation.WithSlogger` and `workloadapi.WithSlogger` options to log through a `*slog.Logger` (#449)
+- `tlsconfig.VerifyConnection` and `tlsconfig.WrapVerifyConnection`, which verify and authorize the peer X509-SVID on every handshake, including resumed sessions (#447)
+- Custom claims on WIT-SVIDs are now available through the `Claims` field of `witsvid.SVID` (#410)
+- `GetWITSVID` method on `workloadapi.WITSource`, which returns the default WIT-SVID (#410)
+
+### Changed
+
+- Minimum Go version is now go1.26.0, following our support policy (#440, #447)
+- The `tlsconfig` Hook functions that verify the peer X509-SVID (`HookTLSClientConfig`, `HookMTLSClientConfig`, `HookMTLSServerConfig` and `HookMTLSWebServerConfig`) now also set `VerifyConnection`, and the two server ones also set `WrapSession` and `UnwrapSession`. Existing callbacks are wrapped, so they must be set before hooking, and a configuration should be hooked only once. Session ticket keys must be set on the hooked configuration (#447)
+- `spiffetls.WithDialTLSConfigBase` and `spiffetls.WithListenTLSConfigBase` now clone the base TLS configuration instead of modifying it (#447)
+- `jwtsvid.ParseAndValidate` and `jwtsvid.ParseInsecure` now reject tokens with a missing `aud` claim or an empty `aud` value (#442)
+- Bundle marshaling in `bundle/jwtbundle`, `bundle/spiffebundle` and `exp/bundle/witbundle` is now deterministic, with JWT and WIT authorities emitted in sorted key ID order (#433)
+- The experimental `witsvid.Source` interface now requires a `GetWITSVID` method, so existing implementations need to add it (#410)
+- Other dependency updates.
+
+### Fixed
+
+- The TLS configurations built by `spiffetls/tlsconfig` that verify the peer X509-SVID now also verify and authorize it on resumed sessions, which Go does not pass to `VerifyPeerCertificate`. Authorizers are now also called on resumed handshakes, and mTLS servers fall back to a full handshake when the client certificate of a session no longer verifies (#447)
+- Bundle parsing no longer fails on JWKS entries with an unsupported key type, or in `spiffebundle` a missing or unknown `use`. Those entries are now ignored, as the SPIFFE bundle specification requires (#444, #448)
+- The federation handler now sets the `Allow` header on 405 responses (#434)
+
+
 ## [2.9.0] - 2026-10-05
 
 ### Added
