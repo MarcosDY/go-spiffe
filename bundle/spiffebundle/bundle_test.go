@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,6 +306,29 @@ func TestMarshal(t *testing.T) {
 
 	// Assert that the marshaled bundle is equal to the parsed bundle
 	assert.Equal(t, bundleParsed, bundle)
+}
+
+func TestMarshalEmpty(t *testing.T) {
+	bundle := spiffebundle.New(td)
+
+	data, err := bundle.Marshal()
+	require.NoError(t, err)
+	require.Equal(t, `{"keys":[]}`, string(data))
+
+	parsed, err := spiffebundle.Parse(td, data)
+	require.NoError(t, err)
+	assert.True(t, bundle.Equal(parsed))
+
+	bundle.SetRefreshHint(60 * time.Second)
+	bundle.SetSequenceNumber(1)
+
+	data, err = bundle.Marshal()
+	require.NoError(t, err)
+	require.Equal(t, `{"keys":[],"spiffe_sequence":1,"spiffe_refresh_hint":60}`, string(data))
+
+	parsed, err = spiffebundle.Parse(td, data)
+	require.NoError(t, err)
+	assert.True(t, bundle.Equal(parsed))
 }
 
 func TestX509Bundle(t *testing.T) {
@@ -684,6 +708,83 @@ func TestGetWITBundleForTrustDomain(t *testing.T) {
 	wb2, err = sb.GetWITBundleForTrustDomain(td2)
 	require.Nil(t, wb2)
 	require.EqualError(t, err, `spiffebundle: no WIT bundle for trust domain "domain2.test"`)
+}
+
+func TestGetBundleForTrustDomainConcurrentWithWriters(t *testing.T) {
+	// The Get*BundleForTrustDomain methods must not deadlock when they run
+	// concurrently with methods that modify the bundle.
+	sb := spiffebundle.New(td)
+
+	const iterations = 1000
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range iterations {
+					_, _ = sb.GetX509BundleForTrustDomain(td)
+					_, _ = sb.GetJWTBundleForTrustDomain(td)
+					_, _ = sb.GetWITBundleForTrustDomain(td)
+				}
+			})
+			wg.Go(func() {
+				for range iterations {
+					sb.SetX509Authorities([]*x509.Certificate{x509Cert1})
+					sb.SetJWTAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+					sb.SetWITAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+				}
+			})
+		}
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for concurrent bundle reads and writes; possible deadlock")
+	}
+}
+
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
+	ca := test.NewCA(t, td)
+	a := spiffebundle.New(td)
+	b := spiffebundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
+					t.Error("bundle is not equal to itself")
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetX509Authorities(ca.X509Authorities())
+				a.SetJWTAuthorities(ca.JWTAuthorities())
+				a.SetWITAuthorities(ca.JWTAuthorities())
+				a.SetRefreshHint(time.Minute)
+				a.SetSequenceNumber(1)
+				a.SetX509Authorities(nil)
+				a.SetJWTAuthorities(nil)
+				a.SetWITAuthorities(nil)
+				a.ClearRefreshHint()
+				a.ClearSequenceNumber()
+				b.SetX509Authorities(nil)
+				b.RemoveJWTAuthority("key-1")
+				b.RemoveWITAuthority("key-1")
+				b.ClearRefreshHint()
+				b.ClearSequenceNumber()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestMLDSAAuthorities(t *testing.T) {

@@ -67,6 +67,11 @@ func FetchBundle(ctx context.Context, trustDomain spiffeid.TrustDomain, url stri
 		}
 	}
 
+	// The transport is created for this call only, so close its idle
+	// connections when done. Otherwise every call would leave a keep-alive
+	// connection open until it times out.
+	defer opts.transport.CloseIdleConnections()
+
 	var client = &http.Client{
 		Transport: opts.transport,
 	}
@@ -79,6 +84,10 @@ func FetchBundle(ctx context.Context, trustDomain spiffeid.TrustDomain, url stri
 		return nil, wrapFederationErr(fmt.Errorf("could not GET bundle: %w", err))
 	}
 	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return nil, wrapFederationErr(fmt.Errorf("unexpected HTTP status: %d %s", response.StatusCode, http.StatusText(response.StatusCode)))
+	}
 
 	bundle, err := spiffebundle.Read(trustDomain, response.Body)
 	if err != nil {
